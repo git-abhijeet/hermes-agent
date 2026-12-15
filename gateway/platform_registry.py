@@ -550,11 +550,16 @@ class PlatformRegistry:
         return [e for e in self.all_entries() if e.source == "plugin"]
 
     def registered_names(self) -> set[str]:
-        """Concrete and deferred names (current profile scope AND process-global, like
+        """Concrete, deferred and in-flight names (current profile scope AND process-global, like
         ``is_registered``) without loading adapters."""
         with self._lock:
-            entries, deferred = self._scope_maps(self.current_scope_key())
-            return entries.keys() | deferred.keys() | self._entries.keys() | self._deferred.keys()
+            scope = self.current_scope_key()
+            entries, deferred = self._scope_maps(scope)
+            # Ownership teardown cancels a loader before its thread returns; that
+            # generation must not resurrect a registration the plugin removed.
+            inflight = {name for load_scope, name in self._inflight
+                        if load_scope in (None, scope) and (load_scope, name) not in self._cancelled_inflight}
+            return entries.keys() | deferred.keys() | self._entries.keys() | self._deferred.keys() | inflight
 
     def required_env_names(self) -> set[str]:
         """``required_env`` of every loaded entry (current profile scope AND process-global) without

@@ -8,7 +8,7 @@ restarted the live QQ Bot and Feishu adapters). The print now reads registration
 import threading
 
 from gateway.config import Platform, PlatformConfig
-from gateway.run_platform_reconcile import platform_build_print
+from gateway.run_platform_reconcile import plan_platform_changes, platform_build_print
 
 
 def _plugin(home, name, body):
@@ -51,3 +51,40 @@ def test_a_build_print_taken_during_another_plugins_reload_matches_the_settled_o
         plugins._reset_plugin_managers_for_tests()
 
     assert taken == [settled]
+
+
+def test_a_deferred_load_does_not_schedule_a_live_platform_for_restart(tmp_path, monkeypatch):
+    """A deferred registration remains present while its adapter module imports (#170381)."""
+    from gateway import platform_registry as registry_module
+    from hermes_cli import plugins
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    plugins._reset_plugin_managers_for_tests()
+    registry = registry_module.PlatformRegistry()
+    monkeypatch.setattr(registry_module, "platform_registry", registry)
+    entry = registry_module.PlatformEntry(
+        name="loading", label="Loading", adapter_factory=lambda cfg: None, check_fn=lambda: True)
+    entered, release = threading.Event(), threading.Event()
+
+    def load():
+        entered.set()
+        assert release.wait(10)
+        registry.register(entry)
+
+    registry.register_deferred("loading", load)
+    platform, config = Platform("loading"), PlatformConfig(enabled=True)
+    before = platform_build_print(platform, config, None)
+    worker = threading.Thread(target=lambda: registry.get("loading"), daemon=True)
+    worker.start()
+    try:
+        assert entered.wait(10)
+        during = platform_build_print(platform, config, None)
+        plan = plan_platform_changes({platform: during}, {platform: before}, {platform})
+        assert plan.restart == ()
+    finally:
+        release.set()
+        worker.join(10)
+        plugins._reset_plugin_managers_for_tests()
+
+    assert not worker.is_alive()
+    assert platform_build_print(platform, config, None) == before

@@ -146,6 +146,42 @@ class TestPlatformRegistry:
         assert reg.get("concrete") is entry
         assert reg.is_registered("deferred")
 
+    @pytest.mark.parametrize("scope", [None, "active-profile"])
+    @pytest.mark.parametrize("cancel", [False, True])
+    def test_registered_names_tracks_a_loading_registration(self, monkeypatch, scope, cancel):
+        reg = PlatformRegistry()
+        monkeypatch.setattr(reg, "current_scope_key", lambda: "active-profile")
+        entry, _ = self._make_entry("loading")
+        entered, release = threading.Event(), threading.Event()
+        loaded = []
+
+        def load():
+            entered.set()
+            assert release.wait(10)
+            if not cancel:
+                reg.register(entry, scope=scope)
+
+        reg.register_deferred("loading", load, scope=scope)
+        registration = reg.snapshot_registration("loading", scope=scope)
+        foreign_loader = MagicMock()
+        reg.register_deferred("foreign", foreign_loader, scope="other-profile")
+        worker = threading.Thread(target=lambda: loaded.append(reg.get("loading")), daemon=True)
+        worker.start()
+        try:
+            assert entered.wait(10)
+            assert reg.is_registered("loading")
+            if cancel:
+                assert reg.restore_registration("loading", registration, (None, None), scope=scope)
+            assert reg.registered_names() == (set() if cancel else {"loading"})
+            foreign_loader.assert_not_called()
+        finally:
+            release.set()
+            worker.join(10)
+
+        assert not worker.is_alive()
+        assert loaded == ([None] if cancel else [entry])
+        assert reg.registered_names() == (set() if cancel else {"loading"})
+
 
 class TestEnsureDepsFn:
     """check_fn (PASSIVE probe) vs ensure_deps_fn (ACTIVE installer) split.
